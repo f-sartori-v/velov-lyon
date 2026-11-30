@@ -33,6 +33,10 @@ Consequences for this project:
 
 The date of the last snapshot is in `data/derived/manifest.json` (`data_last_snapshot`).
 
+## Basemap
+
+The map page uses OpenStreetMap standard tiles (`tile.openstreetmap.org`), with the attribution "© OpenStreetMap contributors" (ODbL), under the OSM Foundation tile usage policy: <https://operations.osmfoundation.org/policies/tiles/>. That policy fits a low-traffic page. For heavy traffic, switch `L.tileLayer` in `web/app.js` to a provider with its own terms. CARTO basemaps now require an API key.
+
 ## Code
 
 The code (`src/`, `tests/`) is under the **MIT licence**, `Copyright (c) 2026 Fabio Sartori`. See `LICENSE`. MIT is short, widely understood and allows reuse with attribution. The copyright notice keeps authorship.

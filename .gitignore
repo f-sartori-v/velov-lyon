@@ -11,3 +11,7 @@ data/*.sqlite-*
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+# Map 3 local snapshot (written by src/export_now.py)
+web/data/now.json
+web/data/now.json.tmp

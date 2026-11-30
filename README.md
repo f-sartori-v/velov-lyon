@@ -88,8 +88,28 @@ p[(p.weekday == "Fri") & (p.time_local == "08:00")].nlargest(10, "share_empty")
 | | |
 |---|---|
 | Implemented | Continuous collection; run log and gap detection; read-time cleaning with tests; derived station list, hourly coverage and 5-minute weekday profiles |
-| In progress | Interactive maps (typical day and hour with collection coverage; recurrent stress, including stations filling or emptying; current state) |
+| Implemented | Map page (`web/`): typical day and hour with collection coverage and an estimated potential network; recurrent stress (empty / full, emptying / filling, stress zones); current state from the database or the live feed |
 | Planned | Short-term stress forecast (1–3 h) with a logged verification loop; origin–destination estimation, kept aggregated |
+
+## Maps
+
+`web/` is a static page with tabs: no server code and no build step. It reads pre-computed JSON (`web/data/`, built by `src/build_web.py` from `data/derived/`), so the browser only displays.
+
+| Tab | Shows | Data |
+|---|---|---|
+| 1 · Typical day | Coverage of the collection by week, day and hour above the map (click a cell to select it). Per station, for a weekday and hour: mean bikes, free docks and occupancy, arrivals and departures per hour. Optional potential network, an **estimate** (origin-constrained gravity model within 15 min by bike, not observed trips). | `wd_<Day>.json`, `meta.json` |
+| 2 · Recurrent stress | Share of open time empty (lack of bikes) or full (lack of docks), on two separate scales. Dashed ring: emptying or filling, when the share rises by at least 20 points in the next hour. Stress zones: areas where the stations within 400 m are on average in stress at least 40 % of the time. Values resting on fewer than 2 days are faded, and the tooltip gives the number of days. | same |
+| 3 · Now | Bikes, free docks and stress class per station, with the snapshot time and the source always shown. Source: `web/data/now.json` (local database, `src/export_now.py`) when it is less than 10 min old, else the live `station_status` feed read directly by the browser (the feed sends CORS headers). | live |
+| 4 · Next hours | Planned: 1–3 h stress forecast with a verification loop. | – |
+
+```bash
+python src/build_derived.py      # data/derived/
+python src/build_web.py          # web/data/*.json
+python src/export_now.py         # optional, local: web/data/now.json (add --every 60 to keep it fresh)
+python -m http.server 8000 --directory web    # then open http://localhost:8000
+```
+
+Deployment: copy `web/` (about 3.5 MB) to any static host. On fsartori.com it is served as Cloudflare Workers static assets. Basemap: OpenStreetMap standard tiles, drawn in grey (© OpenStreetMap contributors, under the OSM tile usage policy).
 
 ## Repository layout
 
@@ -98,10 +118,13 @@ src/collector.py       collection (standard library only)
 src/velov_db.py        feed URLs, schema, additive migrations
 src/velov_clean.py     cleaning rules applied when reading
 src/build_derived.py   derived datasets and coverage figure
+src/build_web.py       JSON for the map page
+src/export_now.py      local snapshot for map 3
 src/settings.py        thresholds and profile window
 src/calendar_fr.py     French public holidays
 tests/                 offline tests
 data/derived/          published derived data
+web/                   map page (index.html, app.js, style.css, data/)
 docs/                  data dictionary, collection protocol, licensing
 ```
 

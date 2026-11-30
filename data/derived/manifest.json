@@ -1,0 +1,101 @@
+{
+  "source": "Vélo'v GBFS 2.3, Métropole de Lyon / JCDecaux, Licence Ouverte 2.0",
+  "source_url": "https://download.data.grandlyon.com/files/rdata/jcd_jcdecaux.jcdvelov/gbfs.json",
+  "built_at": "2026-11-30T16:57:39+01:00",
+  "data_last_snapshot": "2026-11-29T23:59:41+01:00",
+  "station_information_last_updated": "2026-11-30T13:28:40+01:00",
+  "profile_window": {
+    "start": "2026-11-05 21:00:00+01:00",
+    "end_exclusive": "2026-11-30 00:00:00+01:00"
+  },
+  "days_used": [
+    "2026-11-05",
+    "2026-11-06",
+    "2026-11-07",
+    "2026-11-08",
+    "2026-11-09",
+    "2026-11-10",
+    "2026-11-12",
+    "2026-11-13",
+    "2026-11-14",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29"
+  ],
+  "days_per_weekday": {
+    "Mon": 1,
+    "Tue": 1,
+    "Wed": 0,
+    "Thu": 3,
+    "Fri": 3,
+    "Sat": 3,
+    "Sun": 2
+  },
+  "days_excluded": [
+    {
+      "date": "2026-11-11",
+      "reason": "public holiday (Armistice 1918)"
+    },
+    {
+      "date": "2026-11-15",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-16",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-17",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-18",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-19",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-20",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-21",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-22",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-23",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-24",
+      "reason": "no snapshots"
+    },
+    {
+      "date": "2026-11-25",
+      "reason": "no snapshots"
+    }
+  ],
+  "weekdays_without_data": [
+    "Wed"
+  ],
+  "thresholds": {
+    "empty_occupancy": 0.1,
+    "full_occupancy": 0.9,
+    "slot_minutes": 5,
+    "min_snapshots_per_slot": 3
+  },
+  "rows": {
+    "stations": 467,
+    "coverage_hourly": 1091,
+    "profile_5min": 773583
+  },
+  "coverage_snapshots": 19753,
+  "coverage_status_rows": 1478361
+}

@@ -1,0 +1,13 @@
+# Local environment
+.venv/
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+
+# Collection database: local only (size, write activity). Derived data in data/derived/ is versioned.
+data/*.sqlite
+data/*.sqlite-*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

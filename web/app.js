@@ -1,40 +1,44 @@
 /* Vélo'v station stress: maps 1-3. Reads pre-computed JSON in data/ (built by
-   src/build_web.py); map 3 reads data/now.json or the live GBFS feed. No computation
-   heavier than a neighbourhood mean happens here. */
+   src/build_web.py); map 3 reads data/now.json or the live GBFS feed. The browser only
+   displays: the heaviest step here is a neighbourhood mean for the stress zones. */
 (() => {
   "use strict";
   const GBFS_STATUS = "https://download.data.grandlyon.com/files/rdata/jcd_jcdecaux.jcdvelov/station_status.json";
   const WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const WD_LONG = { Mon: "Monday", Tue: "Tuesday", Wed: "Wednesday", Thu: "Thursday", Fri: "Friday", Sat: "Saturday", Sun: "Sunday" };
-  const ZONE_RADIUS_M = 400, ZONE_MIN = 0.4;
+  const ZONE_RADIUS_M = 400, ZONE_MIN = 0.4, RARE = 0.10;
   const $ = (s) => document.querySelector(s);
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-  const fmtPct = (x) => x == null ? "–" : Math.round(x * 100) + " %";
-  const fmt1 = (x) => x == null ? "–" : (Math.round(x * 10) / 10).toString();
+  const pct = (x) => x == null ? "–" : Math.round(x * 100) + " %";
+  const n1 = (x) => x == null ? "–" : (Math.round(x * 10) / 10).toString();
   const hh = (h) => String(h).padStart(2, "0") + ":00";
+  const days = (n) => `${n} day${n > 1 ? "s" : ""}`;
 
-  const state = { tab: "m1", wd: "Fri", hr: 8, m2mode: "e", links: false, zones: true };
-  let META, ST, map, stationLayer, linkLayer, zoneLayer, tiles;
+  const state = { tab: "m1", wd: "Fri", hr: 8, ze: true, zf: true };
+  let META, ST, map, stationLayer, zoneLayer;
   const wdCache = {};
   let nowTimer = null;
 
   /* ------------------------------------------------------------ colours */
-  const occRamp = () => ["--occ-0", "--occ-1", "--occ-2", "--occ-mid", "--occ-3", "--occ-4", "--occ-5"].map(css);
-  const RED = ["#fbd3d0", "#f6aca6", "#ee7d76", "#e34948", "#b52a2a", "#7f1d1d"];
-  const BLUE = ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#1c5cab", "#104281"];
-  function stepColor(ramp, x) {            // x in [0,1] -> ramp step
-    if (x == null || isNaN(x)) return null;
-    return ramp[Math.min(ramp.length - 1, Math.floor(x * ramp.length))];
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const mix = (a, b, t) => { const A = hex(a), B = hex(b); return "#" + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, "0")).join(""); };
+  function ramp(stops, x) {                 // stops: [[pos, colour], ...] sorted by pos
+    if (x == null || isNaN(x)) return css("--line");
+    if (x <= stops[0][0]) return stops[0][1];
+    for (let k = 1; k < stops.length; k++) {
+      if (x <= stops[k][0]) { const [p0, c0] = stops[k - 1], [p1, c1] = stops[k]; return mix(c0, c1, (x - p0) / (p1 - p0)); }
+    }
+    return stops[stops.length - 1][1];
   }
-  function occColor(o) {                    // diverging around 0.5
-    if (o == null) return css("--axis");
-    const r = occRamp();
+  // occupancy: red (lack of bikes) -> light blue (working) -> purple (lack of docks)
+  const occStops = () => {
     const t = META.thresholds;
-    if (o < t.empty) return r[0];
-    if (o > t.full) return r[6];
-    const k = Math.min(4, Math.floor((o - t.empty) / ((t.full - t.empty) / 5)));
-    return r[1 + k];
-  }
+    return [[0, css("--empty")], [t.empty, css("--empty-2")], [t.empty + 0.12, css("--ok")], [t.full - 0.12, css("--ok")], [t.full, css("--full-2")], [1, css("--full")]];
+  };
+  const occColor = (o) => ramp(occStops(), o);
+  const shareColor = (kind, x) => ramp(kind === "e"
+    ? [[RARE, css("--empty-2")], [1, css("--empty")]]
+    : [[RARE, css("--full-2")], [1, css("--full")]], x);
 
   /* ------------------------------------------------------------ helpers */
   function haversine(a, b, c, d) {
@@ -45,59 +49,48 @@
   const tip = $("#tip");
   function showTip(html, ev) {
     tip.innerHTML = html; tip.hidden = false;
-    const x = Math.min(ev.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
-    const y = Math.min(ev.clientY + 14, window.innerHeight - tip.offsetHeight - 8);
-    tip.style.left = x + "px"; tip.style.top = y + "px";
+    tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = Math.min(ev.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
   }
   const hideTip = () => { tip.hidden = true; };
-
-  async function getWd(wd) {
-    if (!wdCache[wd]) wdCache[wd] = fetch(`data/wd_${wd}.json`).then((r) => r.json());
-    return wdCache[wd];
-  }
+  const getWd = (wd) => (wdCache[wd] = wdCache[wd] || fetch(`data/wd_${wd}.json`).then((r) => r.json()));
+  const ring = () => css("--surface");
 
   /* ------------------------------------------------------------ setup */
   async function init() {
     META = await fetch("data/meta.json").then((r) => r.json());
     const s = META.stations;
     ST = s.id.map((id, i) => ({ id, name: s.name[i], lat: s.lat[i], lon: s.lon[i], cap: s.cap[i] }));
-    // neighbours within ZONE_RADIUS_M, for stress zones
-    ST.forEach((a, i) => { a.nb = []; ST.forEach((b, j) => { if (haversine(a.lat, a.lon, b.lat, b.lon) <= ZONE_RADIUS_M) a.nb.push(j); }); });
+    ST.forEach((a) => { a.nb = []; ST.forEach((b, j) => { if (haversine(a.lat, a.lon, b.lat, b.lon) <= ZONE_RADIUS_M) a.nb.push(j); }); });
 
-    const t = META.thresholds, LK = META.links, m = META.manifest;
+    const t = META.thresholds, m = META.manifest;
     const set = (cls, v) => document.querySelectorAll(cls).forEach((e) => { e.textContent = v; });
-    set(".p-max", LK.max_min); set(".p-det", LK.detour); set(".p-kmh", LK.bike_kmh); set(".p-tau", LK.tau_min);
     set(".p-e", Math.round(t.empty * 100)); set(".p-f", Math.round(t.full * 100));
     set(".p-t", Math.round(t.trend * 100)); set(".p-n", t.min_days_solid); set(".p-age", t.now_max_age_min);
-    $("#src-window").textContent = `${m.profile_window.start.slice(0, 10)} to ${m.data_last_snapshot.slice(0, 16).replace("T", " ")} (${m.days_used.length} days)`;
+    $("#src-window").textContent = `${m.days_used.length} collection days, ${m.days_used[0]} to ${m.days_used[m.days_used.length - 1]}`;
 
     const sel = $("#wd");
     WD.forEach((w) => {
-      const n = m.days_per_weekday[w] || 0;
-      const o = document.createElement("option");
-      o.value = w; o.textContent = n ? `${WD_LONG[w]} (${n} d)` : `${WD_LONG[w]} (no data yet)`;
+      const n = m.days_per_weekday[w] || 0, o = document.createElement("option");
+      o.value = w; o.textContent = n ? `${WD_LONG[w]} · ${days(n)}` : `${WD_LONG[w]} · no data yet`;
       o.disabled = !n; sel.appendChild(o);
     });
     sel.value = state.wd;
     sel.onchange = () => { state.wd = sel.value; render(); };
-    const hr = $("#hr");
-    hr.value = state.hr;
-    hr.oninput = () => { state.hr = +hr.value; render(); };
-    $("#links").onchange = (e) => { state.links = e.target.checked; render(); };
-    $("#zones").onchange = (e) => { state.zones = e.target.checked; render(); };
-    document.querySelectorAll('input[name="m2mode"]').forEach((r) => { r.onchange = () => { state.m2mode = r.value; render(); }; });
+    $("#hr").value = state.hr;
+    $("#hr").oninput = (e) => { state.hr = +e.target.value; render(); };
+    $("#z-e").onchange = (e) => { state.ze = e.target.checked; render(); };
+    $("#z-f").onchange = (e) => { state.zf = e.target.checked; render(); };
     document.querySelectorAll(".tabs button").forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
-    $("#now-refresh").onclick = () => renderNow(true);
+    $("#now-refresh").onclick = () => renderNow();
 
     map = L.map("map", { preferCanvas: true, zoomSnap: 0.5, scrollWheelZoom: false }).setView([45.758, 4.855], 12.5);
-    // OpenStreetMap standard tiles (no key; tile usage policy: low traffic, attribution, Referer),
-    // drawn in grey by CSS so the data stays in front
-    tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    // OpenStreetMap standard tiles (no key; OSMF tile usage policy), drawn in grey by CSS
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19, className: "basemap",
       attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Vélo&#39;v data: Métropole de Lyon / JCDecaux, Licence Ouverte 2.0',
     }).addTo(map);
     zoneLayer = L.layerGroup().addTo(map);
-    linkLayer = L.layerGroup().addTo(map);
     stationLayer = L.layerGroup().addTo(map);
 
     drawCoverage();
@@ -115,140 +108,116 @@
     setTimeout(() => map.invalidateSize(), 0);
   }
 
-  /* ------------------------------------------------------------ coverage chart */
+  /* ------------------------------------------------------------ coverage grid */
   function drawCoverage() {
-    const c = META.coverage, cw = 5, ch = 9, gapW = 50, padL = 28, padT = 18;
+    const c = META.coverage, hol = META.holidays || {};
     const byDate = {};
-    c.date.forEach((d, i) => { (byDate[d] = byDate[d] || new Array(24).fill(null))[c.hour[i]] = { s: c.snapshots[i], p: c.period[i] }; });
-    const monday = (d) => { const x = new Date(d + "T12:00:00"); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
-    const weeks = [...new Set(Object.keys(byDate).map(monday))].sort();
-    const active = weeks.filter((w) => Object.keys(byDate).some((d) => monday(d) === w && byDate[d].some((v) => v && v.s > 0)));
-    const blockW = 24 * cw, blockH = 7 * ch;
-    let x = padL, parts = [];
-    const lv = (s) => s <= 0 ? "--lv0" : s / 60 < 0.5 ? "--lv1" : s / 60 < 0.9 ? "--lv2" : "--lv3";
-    active.forEach((w, k) => {
-      const ws = new Date(w + "T12:00:00");
-      parts.push(`<text x="${x}" y="11">${ws.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</text>`);
-      for (let d = 0; d < 7; d++) {
-        const day = new Date(ws); day.setDate(ws.getDate() + d);
-        const key = day.toISOString().slice(0, 10), row = byDate[key];
-        for (let h = 0; h < 24; h++) {
-          const v = row && row[h];
-          const fill = v ? css(lv(v.s)) : css("--lvx");
-          parts.push(`<rect class="c" x="${x + h * cw}" y="${padT + d * ch}" width="${cw - 0.5}" height="${ch - 0.5}" fill="${fill}"${v && v.p === "pilot" ? ' opacity="0.45"' : ""} data-d="${key}" data-h="${h}" data-s="${v ? v.s : ""}" data-p="${v ? v.p : ""}" data-wd="${WD[d]}"></rect>`);
-        }
+    c.date.forEach((d, i) => { (byDate[d] = byDate[d] || new Array(24).fill(null))[c.hour[i]] = c.snapshots[i]; });
+    const dates = Object.keys(byDate).sort();
+    const addDays = (d, k) => { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + k); return x.toISOString().slice(0, 10); };
+    const label = (d, opt) => new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { timeZone: "UTC", ...opt });
+    const cov0 = css("--cov-0"), cov1 = css("--cov-1");
+    const h = [`<span></span>`];
+    for (let k = 0; k < 24; k++) h.push(`<span class="hx">${k % 3 === 0 ? String(k).padStart(2, "0") : ""}</span>`);
+    let d = dates[0];
+    const last = dates[dates.length - 1];
+    const has = (x) => byDate[x] && byDate[x].some((v) => v > 0);
+    while (d <= last) {
+      if (!has(d)) {
+        let e = d, n = 0;
+        while (e <= last && !has(e)) { n++; e = addDays(e, 1); }
+        const a = label(d, { day: "numeric", month: "short" }), b = label(addDays(e, -1), { day: "numeric", month: "short" });
+        h.push(`<span class="lab gap">${n > 1 ? `${a} – ${b}` : a}</span><span class="gaprow">no collection (${days(n)})</span>`);
+        d = e; continue;
       }
-      parts.push(`<text x="${x}" y="${padT + blockH + 11}">0</text><text x="${x + 12 * cw - 6}" y="${padT + blockH + 11}">12</text>`);
-      x += blockW;
-      if (k + 1 < active.length) {
-        const skipped = weeks.indexOf(active[k + 1]) - weeks.indexOf(w) - 1;
-        if (skipped) parts.push(`<text class="gapnote" x="${x + 6}" y="${padT + blockH / 2 + 3}">⋯ ${skipped} wk ⋯</text>`);
-        x += skipped ? gapW : 10;
+      const wd = WD[(new Date(d + "T12:00:00Z").getUTCDay() + 6) % 7];
+      const cls = hol[d] && !["Sat", "Sun"].includes(wd) ? "hol" : ["Sat", "Sun"].includes(wd) ? "we" : "";
+      h.push(`<span class="lab ${cls}" title="${hol[d] || ""}">${label(d, { weekday: "short", day: "numeric", month: "short" })}</span>`);
+      for (let k = 0; k < 24; k++) {
+        const s = byDate[d][k];
+        const f = s == null ? null : Math.min(1, s / 60);
+        const style = f ? `style="background:${mix(cov0, cov1, 0.15 + 0.85 * f)}"` : "";
+        h.push(`<span class="c${f ? "" : " none"}" ${style} data-d="${d}" data-h="${k}" data-wd="${wd}" data-f="${f == null ? "" : f}" data-hol="${cls === "hol" ? 1 : ""}"></span>`);
       }
+      d = addDays(d, 1);
+    }
+    const grid = $("#cov-grid");
+    grid.innerHTML = h.join("");
+    const mm = META.manifest;
+    $("#cov-total").textContent = `${mm.coverage_snapshots.toLocaleString("en")} snapshots · ${mm.coverage_status_rows.toLocaleString("en")} station records`;
+    grid.addEventListener("mousemove", (ev) => {
+      const r = ev.target.closest(".c"); if (!r) return hideTip();
+      const day = label(r.dataset.d, { weekday: "short", day: "numeric", month: "short" });
+      const f = r.dataset.f;
+      showTip(`<b>${day}, ${hh(+r.dataset.h)}</b><br>Minutes with a snapshot <b>${f === "" ? "0 %" : pct(+f)}</b>${r.dataset.hol ? "<br>Public holiday: not in the means" : ""}`, ev);
     });
-    WD.forEach((w, d) => parts.push(`<text x="0" y="${padT + d * ch + ch - 0.5}" >${w}</text>`));
-    parts.push(`<rect id="cov-sel" class="sel" width="${cw}" height="${ch}" x="-10" y="-10"></rect>`);
-    const W = x + 4, H = padT + blockH + 14;
-    $("#cov-chart").innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img">${parts.join("")}</svg>`;
-    const m = META.manifest;
-    $("#cov-total").textContent = `${m.coverage_snapshots.toLocaleString("en")} snapshots · ${m.coverage_status_rows.toLocaleString("en")} station records (changes only) · pilot Oct 2026, continuous from 5 Nov · weekday public holidays excluded from the profiles`;
-    $("#cov-chart").scrollLeft = 1e6;   // narrow screens: start at the most recent weeks
-    const svg = $("#cov-chart svg");
-    svg.addEventListener("mousemove", (ev) => {
-      const r = ev.target.closest("rect.c"); if (!r) return hideTip();
-      const s = r.dataset.s, pct = s === "" ? "outside collection span" : `${s} snapshots, ${Math.round(Math.min(1, s / 60) * 100)} % of the hour`;
-      showTip(`<b>${r.dataset.wd} ${r.dataset.d} ${hh(+r.dataset.h)}</b><br>${pct}${r.dataset.p === "pilot" ? " (pilot, not in profiles)" : ""}`, ev);
+    grid.addEventListener("mouseleave", hideTip);
+    grid.addEventListener("click", (ev) => {
+      const r = ev.target.closest(".c"); if (!r) return;
+      if (!(META.manifest.days_per_weekday[r.dataset.wd] > 0)) return;
+      state.wd = r.dataset.wd; state.hr = +r.dataset.h; $("#wd").value = state.wd; $("#hr").value = state.hr;
+      if (state.tab === "m3") setTab("m1"); else render();
     });
-    svg.addEventListener("mouseleave", hideTip);
-    svg.addEventListener("click", (ev) => {
-      const r = ev.target.closest("rect.c"); if (!r || !(META.manifest.days_per_weekday[r.dataset.wd] > 0)) return;
-      state.wd = r.dataset.wd; state.hr = +r.dataset.h; $("#wd").value = state.wd; $("#hr").value = state.hr; render();
-    });
+    grid.scrollTop = grid.scrollHeight;
   }
   function markCoverage() {
-    const rs = document.querySelectorAll(`#cov-chart rect.c[data-wd="${state.wd}"][data-h="${state.hr}"]`);
-    document.querySelectorAll("#cov-chart rect.hl").forEach((e) => e.remove());
-    rs.forEach((r) => {
-      if (!r.dataset.s) return;
-      const hl = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-      ["x", "y", "width", "height"].forEach((a) => hl.setAttribute(a, r.getAttribute(a)));
-      hl.setAttribute("class", "sel hl"); r.parentNode.appendChild(hl);
-    });
+    document.querySelectorAll("#cov-grid .c.sel").forEach((e) => e.classList.remove("sel"));
+    document.querySelectorAll(`#cov-grid .c[data-wd="${state.wd}"][data-h="${state.hr}"]`).forEach((e) => { if (!e.dataset.hol) e.classList.add("sel"); });
   }
 
   /* ------------------------------------------------------------ maps 1 and 2 */
   async function render() {
     if (state.tab === "m3") return;
     $("#hr-out").textContent = `${hh(state.hr)}–${hh((state.hr + 1) % 24)}`;
+    markCoverage();
     const data = await getWd(state.wd);
     const H = data.hours[state.hr];
-    stationLayer.clearLayers(); linkLayer.clearLayers(); zoneLayer.clearLayers();
+    stationLayer.clearLayers(); zoneLayer.clearLayers();
     if (!H) { $("#basis").textContent = "No data for this weekday yet."; legend(); return; }
     const nmax = Math.max(...H.n.filter((v) => v != null));
-    $("#basis").textContent = `${WD_LONG[state.wd]} ${hh(state.hr)}–${hh((state.hr + 1) % 24)} · up to ${nmax} day${nmax > 1 ? "s" : ""} behind each value`;
-    markCoverage();
+    $("#basis").textContent = `Mean of up to ${days(nmax)}`;
     if (state.tab === "m1") renderM1(H); else renderM2(H);
     legend();
   }
-
-  function stationTip(i, lines) {
-    const s = ST[i];
-    return `<b>${s.name}</b> <span class="muted">#${s.id} · ${s.cap} docks</span><br>${lines.join("<br>")}`;
-  }
+  const head = (i) => `<b>${ST[i].name}</b> <span style="opacity:.6">#${ST[i].id} · ${ST[i].cap} docks</span>`;
 
   function renderM1(H) {
-    const ring = css("--surface");
-    if (state.links) {
-      const maxF = Math.max(...H.links.map((l) => l[2]), 0.01), col = css("--link");
-      H.links.forEach(([i, j, f]) => {
-        L.polyline([[ST[i].lat, ST[i].lon], [ST[j].lat, ST[j].lon]], { color: col, weight: 0.6 + 4 * f / maxF, opacity: 0.55, interactive: false }).addTo(linkLayer);
-      });
-    }
     ST.forEach((s, i) => {
       if (H.n[i] == null) return;
       const act = (H.a[i] || 0) + (H.p[i] || 0);
-      const mk = L.circleMarker([s.lat, s.lon], {
-        radius: 2.5 + Math.sqrt(act) * 1.1, fillColor: occColor(H.o[i]), fillOpacity: 0.9, color: ring, weight: 1,
-      }).addTo(stationLayer);
-      mk.bindTooltip(stationTip(i, [
-        `Bikes ${fmt1(H.b[i])} · free docks ${fmt1(H.d[i])} (occupancy ${fmtPct(H.o[i])})`,
-        `Arrivals ${fmt1(H.a[i])} / h · departures ${fmt1(H.p[i])} / h`,
-        `<span class="muted">${H.n[i]} day${H.n[i] > 1 ? "s" : ""} behind these means</span>`,
-      ]), { sticky: true });
+      L.circleMarker([s.lat, s.lon], { radius: 3 + Math.sqrt(act) * 1.15, fillColor: occColor(H.o[i]), fillOpacity: 0.92, color: ring(), weight: 1 })
+        .bindTooltip(`${head(i)}<br>${n1(H.b[i])} bikes · ${n1(H.d[i])} free docks · occupancy ${pct(H.o[i])}<br>Arrivals ${n1(H.a[i])} / h · departures ${n1(H.p[i])} / h<br><span style="opacity:.6">Mean of ${days(H.n[i])}</span>`, { sticky: true })
+        .addTo(stationLayer);
     });
   }
 
   function renderM2(H) {
-    const key = state.m2mode, ramp = key === "e" ? RED : BLUE, tkey = key === "e" ? "te" : "tf";
-    const t = META.thresholds, ring = css("--surface");
-    if (state.zones) {
-      const zc = key === "e" ? RED[3] : BLUE[3];
+    const t = META.thresholds;
+    // zones: both kinds can be on at once
+    [["e", state.ze, css("--empty")], ["f", state.zf, css("--full")]].forEach(([k, on, col]) => {
+      if (!on) return;
       ST.forEach((s, i) => {
-        const v = s.nb.map((j) => H[key][j]).filter((x) => x != null);
-        if (v.length < 2) return;
+        const v = s.nb.map((j) => H[k][j]).filter((x) => x != null);
+        if (v.length < 2 || H[k][i] == null || H[k][i] < ZONE_MIN) return;
         const m = v.reduce((a, b) => a + b, 0) / v.length;
-        if (m >= ZONE_MIN && H[key][i] >= ZONE_MIN) {
-          L.circle([s.lat, s.lon], { radius: ZONE_RADIUS_M * 0.75, stroke: false, fillColor: zc, fillOpacity: 0.07 + 0.12 * (m - ZONE_MIN) / (1 - ZONE_MIN), interactive: false }).addTo(zoneLayer);
-        }
+        if (m >= ZONE_MIN) L.circle([s.lat, s.lon], { radius: 320, stroke: false, fillColor: col, fillOpacity: 0.08 + 0.14 * (m - ZONE_MIN) / (1 - ZONE_MIN), interactive: false }).addTo(zoneLayer);
       });
-    }
+    });
     ST.forEach((s, i) => {
       if (H.n[i] == null) return;
-      const v = H[key][i], tr = H[tkey][i];
+      const e = H.e[i] || 0, f = H.f[i] || 0, k = e >= f ? "e" : "f", v = Math.max(e, f);
       const solid = H.n[i] >= t.min_days_solid;
-      const trending = tr != null && tr >= t.trend && v < 0.5;
-      const mk = L.circleMarker([s.lat, s.lon], {
-        radius: 3 + 4 * (v || 0), fillColor: v ? stepColor(ramp, v) : css("--occ-mid"),
-        fillOpacity: solid ? 0.9 : 0.35, color: trending ? ramp[5] : ring, weight: trending ? 2 : 1,
-        dashArray: trending ? "3 2" : null,
-      }).addTo(stationLayer);
-      if (trending) L.circleMarker([s.lat, s.lon], { radius: 7 + 4 * (v || 0), fill: false, color: ramp[4], weight: 1.5, dashArray: "3 3", interactive: false }).addTo(stationLayer);
-      const lbl = key === "e" ? "empty" : "full";
-      mk.bindTooltip(stationTip(i, [
-        `${key === "e" ? "Empty" : "Full"} ${fmtPct(v)} of the open time (${key === "e" ? "full" : "empty"} ${fmtPct(H[key === "e" ? "f" : "e"][i])})`,
-        tr == null ? "Next hour: no data" : `Next hour: ${tr >= 0 ? "+" : ""}${Math.round(tr * 100)} points ${lbl}${trending ? ` · <b>${key === "e" ? "emptying" : "filling"}</b>` : ""}`,
-        `<span class="muted">${H.n[i]} day${H.n[i] > 1 ? "s" : ""} behind this value${solid ? "" : " (few: faded)"}</span>`,
-      ]), { sticky: true });
+      const fill = v < RARE ? css("--ok") : shareColor(k, v);
+      const emptying = H.te[i] != null && H.te[i] >= t.trend && e < 0.5;
+      const filling = H.tf[i] != null && H.tf[i] >= t.trend && f < 0.5;
+      const r = 3.5 + 5 * v;
+      L.circleMarker([s.lat, s.lon], { radius: r, fillColor: fill, fillOpacity: solid ? 0.92 : 0.35, color: ring(), weight: 1 })
+        .bindTooltip(`${head(i)}<br>Empty <b>${pct(H.e[i])}</b> · full <b>${pct(H.f[i])}</b> of the open time` +
+          (emptying ? `<br><b style="color:${css("--empty")}">Emptying</b>: +${Math.round(H.te[i] * 100)} points empty next hour` : "") +
+          (filling ? `<br><b style="color:${css("--full")}">Filling</b>: +${Math.round(H.tf[i] * 100)} points full next hour` : "") +
+          `<br><span style="opacity:.6">Mean of ${days(H.n[i])}${solid ? "" : " (few: faded)"}</span>`, { sticky: true })
+        .addTo(stationLayer);
+      if (emptying || filling) L.circleMarker([s.lat, s.lon], { radius: r + 3.5, fill: false, color: css(emptying ? "--empty" : "--full"), weight: 1.6, dashArray: "3 3", interactive: false }).addTo(stationLayer);
     });
   }
 
@@ -257,71 +226,66 @@
     const maxAge = META.thresholds.now_max_age_min * 60;
     try {
       const r = await fetch("data/now.json", { cache: "no-store" });
-      if (r.ok) {
-        const j = await r.json();
-        if (Date.now() / 1000 - j.last_updated <= maxAge) return { ...j, source: "collection database" };
-      }
-    } catch (e) { /* no local snapshot: fall through to the live feed */ }
+      if (r.ok) { const j = await r.json(); if (Date.now() / 1000 - j.last_updated <= maxAge) return { ...j, source: "collection database" }; }
+    } catch (e) { /* no local snapshot: use the live feed */ }
     const g = await fetch(GBFS_STATUS, { cache: "no-store" }).then((r) => r.json());
     const st = {};
-    g.data.stations.forEach((s) => {
-      const fl = (s.is_installed ? 1 : 0) | (s.is_renting ? 2 : 0) | (s.is_returning ? 4 : 0);
-      st[s.station_id] = [s.num_bikes_available, s.num_docks_available, fl];
-    });
+    g.data.stations.forEach((s) => { st[s.station_id] = [s.num_bikes_available, s.num_docks_available, (s.is_installed ? 1 : 0) | (s.is_renting ? 2 : 0) | (s.is_returning ? 4 : 0)]; });
     return { last_updated: g.last_updated, stations: st, source: "live GBFS feed" };
   }
-
   function nowClass(b, d, fl) {
     const t = META.thresholds;
     if (fl !== 7) return "closed";
     const o = b + d > 0 ? b / (b + d) : null;
     if (b === 0 || (o != null && o < t.empty)) return "empty";
     if (d === 0 || (o != null && o > t.full)) return "full";
-    return "balanced";
+    return "ok";
   }
-  const NOW_COL = () => ({ empty: RED[4], full: BLUE[4], balanced: css("--occ-mid"), closed: css("--ink") });
+  const NOWCOL = () => ({ empty: css("--empty"), ok: css("--ok"), full: css("--full"), closed: css("--closed") });
+  const NOWLAB = { empty: "lack of bikes", ok: "working", full: "lack of docks", closed: "closed" };
 
-  async function renderNow(force) {
+  async function renderNow() {
     if (state.tab !== "m3") return;
-    stationLayer.clearLayers(); linkLayer.clearLayers(); zoneLayer.clearLayers();
     let snap;
-    try { snap = await loadNow(); } catch (e) {
-      $("#now-info").innerHTML = `Could not read a snapshot (${e.message}).`; legend(); return;
-    }
-    const when = new Date(snap.last_updated * 1000).toLocaleString("en-GB", { timeZone: "Europe/Paris", dateStyle: "medium", timeStyle: "short" });
-    const cnt = { empty: 0, full: 0, balanced: 0, closed: 0 }, col = NOW_COL(), ring = css("--surface");
+    try { snap = await loadNow(); } catch (e) { $("#now-info").textContent = `Could not read a snapshot (${e.message}).`; return; }
+    stationLayer.clearLayers(); zoneLayer.clearLayers();
+    const when = new Date(snap.last_updated * 1000).toLocaleString("en-GB", { timeZone: "Europe/Paris", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    const cnt = { empty: 0, ok: 0, full: 0, closed: 0 }, col = NOWCOL();
     ST.forEach((s) => {
       const v = snap.stations[s.id]; if (!v) return;
       const [b, d, fl] = v, c = nowClass(b, d, fl); cnt[c]++;
-      L.circleMarker([s.lat, s.lon], { radius: 4 + Math.sqrt(s.cap) * 0.8, fillColor: col[c], fillOpacity: c === "balanced" ? 0.75 : 0.95, color: ring, weight: 1 })
-        .bindTooltip(`<b>${s.name}</b> <span class="muted">#${s.id}</span><br>${b} bikes · ${d} free docks · <b>${c}</b>`, { sticky: true })
+      L.circleMarker([s.lat, s.lon], { radius: 3.5 + Math.sqrt(s.cap) * 0.7, fillColor: col[c], fillOpacity: 0.92, color: ring(), weight: 1 })
+        .bindTooltip(`<b>${s.name}</b> <span style="opacity:.6">#${s.id}</span><br>${b} bikes · ${d} free docks<br><b>${NOWLAB[c]}</b>`, { sticky: true })
         .addTo(stationLayer);
     });
-    $("#now-info").innerHTML = `Snapshot <b>${when}</b> (Europe/Paris) <span class="badge">source: ${snap.source}</span> · ${cnt.empty} empty · ${cnt.full} full · ${cnt.closed} closed`;
+    $("#now-info").innerHTML = `Snapshot <b class="mono">${when}</b> <span class="muted">(Europe/Paris)</span><span class="badge">source: ${snap.source}</span>`;
     legend(cnt);
   }
 
   /* ------------------------------------------------------------ legend */
   function legend(cnt) {
     const el = $("#legend"), t = META.thresholds;
+    const grad = (stops) => `linear-gradient(90deg, ${stops.map(([p, c]) => `${c} ${Math.round(p * 100)}%`).join(", ")})`;
     if (state.tab === "m1") {
-      const r = occRamp();
-      el.innerHTML = `<b>Mean occupancy</b><div class="ramp">${r.map((c) => `<i style="background:${c}"></i>`).join("")}</div>
-        <div class="ends"><span>empty</span><span>full</span></div>
-        <div class="row"><span class="dot" style="background:var(--occ-mid);width:6px;height:6px"></span><span class="dot" style="background:var(--occ-mid);width:14px;height:14px"></span> size: arrivals + departures</div>
-        ${state.links ? `<div class="row"><span class="line"></span> potential link (estimate)</div>` : ""}`;
+      el.innerHTML = `<h3>Mean occupancy</h3><div class="bar" style="background:${grad(occStops())}"></div>
+        <div class="ax"><span>0 %</span><span>50 %</span><span>100 %</span></div>
+        <div class="row"><span class="dot" style="background:var(--empty)"></span>lack of bikes (&lt; ${Math.round(t.empty * 100)} %)</div>
+        <div class="row"><span class="dot" style="background:var(--ok)"></span>working</div>
+        <div class="row"><span class="dot" style="background:var(--full)"></span>lack of docks (&gt; ${Math.round(t.full * 100)} %)</div>
+        <div class="row"><span class="dot" style="background:var(--ok);width:6px;height:6px"></span><span class="dot" style="background:var(--ok);width:14px;height:14px"></span>size: arrivals + departures</div>`;
     } else if (state.tab === "m2") {
-      const e = state.m2mode === "e", ramp = e ? RED : BLUE;
-      el.innerHTML = `<b>Share of time ${e ? "empty (no bike)" : "full (no dock)"}</b><div class="ramp">${ramp.map((c) => `<i style="background:${c}"></i>`).join("")}</div>
-        <div class="ends"><span>0 %</span><span>100 %</span></div>
-        <div class="row"><span class="ringd" style="border-color:${ramp[4]}"></span> ${e ? "emptying" : "filling"}: +${Math.round(t.trend * 100)} points next hour</div>
-        <div class="row"><span class="dot" style="background:${ramp[3]};opacity:.35"></span> fewer than ${t.min_days_solid} days of data</div>
-        ${state.zones ? `<div class="row"><span class="dot" style="background:${ramp[3]};opacity:.18;width:16px;height:16px"></span> stress zone (400 m)</div>` : ""}`;
+      el.innerHTML = `<h3>Share of time in stress</h3>
+        <div class="bar" style="background:${grad([[0, css("--empty-2")], [1, css("--empty")]])}"></div><div class="ax"><span>empty 10 %</span><span>100 %</span></div>
+        <div class="bar" style="background:${grad([[0, css("--full-2")], [1, css("--full")]])}"></div><div class="ax"><span>full 10 %</span><span>100 %</span></div>
+        <div class="row"><span class="dot" style="background:var(--ok)"></span>rarely in stress (&lt; 10 %)</div>
+        <div class="row"><span class="ringd" style="border-color:var(--empty)"></span>emptying · <span class="ringd" style="border-color:var(--full)"></span>filling</div>
+        <div class="row"><span class="dot" style="background:var(--empty);opacity:.35"></span>fewer than ${t.min_days_solid} days</div>
+        <div class="row"><span class="zone" style="background:var(--empty)"></span><span class="zone" style="background:var(--full)"></span>stress zones (400 m)</div>`;
     } else {
-      const col = NOW_COL();
-      el.innerHTML = `<b>Station now</b>` + ["empty", "full", "balanced", "closed"].map((k) =>
-        `<div class="row"><span class="dot" style="background:${col[k]}"></span> ${k}${cnt ? ` (${cnt[k]})` : ""}</div>`).join("") +
-        `<div class="muted" style="margin-top:4px">empty: 0 bikes or &lt; ${Math.round(t.empty * 100)} %; full: 0 docks or &gt; ${Math.round(t.full * 100)} %</div>`;
+      const col = NOWCOL();
+      el.innerHTML = `<h3>Station now</h3>` + ["empty", "ok", "full", "closed"].map((k) =>
+        `<div class="row"><span class="dot" style="background:${col[k]}"></span>${NOWLAB[k]}<span class="spacer"></span><span class="mono">${cnt ? cnt[k] : ""}</span></div>`).join("") +
+        `<div class="row muted" style="font-size:11px">empty: 0 bikes or &lt; ${Math.round(t.empty * 100)} % · full: 0 docks or &gt; ${Math.round(t.full * 100)} %</div>`;
     }
   }
 

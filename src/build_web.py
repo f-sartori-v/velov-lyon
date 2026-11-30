@@ -6,7 +6,7 @@ Pre-computes the JSON files read by the map page (web/). The browser only displa
 Outputs in web/data/:
     meta.json        stations (main network), thresholds, hourly coverage, build manifest
     wd_<Day>.json    one file per weekday: for each hour 0-23, per-station values aligned with
-                     meta.stations, and the potential-network links (estimate)
+                     meta.stations
 
 Per station and hour (arrays aligned with meta.stations; null where no data):
     b, d        mean bikes, mean free docks
@@ -15,7 +15,6 @@ Per station and hour (arrays aligned with meta.stations; null where no data):
     e, f        share of open time empty, full (thresholds in settings.py)
     te, tf      change of e and f from this hour to the next (null when the next hour has no data)
     n           days behind the value (max over the hour's 5-minute slots)
-Links: [i, j, flow] with i, j indexes into meta.stations, flow = estimated trips per hour.
 """
 import json
 import os
@@ -24,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 import settings as S
+from calendar_fr import holidays
 from velov_db import DERIVED_DIR, REPO_ROOT
 
 WEB_DATA = os.path.join(REPO_ROOT, "web", "data")
@@ -56,31 +56,6 @@ def hourly(profile):
     return h.drop(columns=["e1", "f1"])
 
 
-def travel_minutes(st):
-    lat, lon = np.radians(st.lat.values), np.radians(st.lon.values)
-    dlat, dlon = lat[:, None] - lat[None, :], lon[:, None] - lon[None, :]
-    a = np.sin(dlat / 2) ** 2 + np.cos(lat[:, None]) * np.cos(lat[None, :]) * np.sin(dlon / 2) ** 2
-    km = 2 * 6371.0 * np.arcsin(np.sqrt(a))
-    return km * S.DETOUR / S.BIKE_KMH * 60
-
-
-def links(dep, arr, tmin):
-    """Origin-constrained gravity: dep_i spread over j within LINK_MAX_MIN, in proportion to
-    arr_j * exp(-t_ij / tau). Returns the LINKS_PER_HOUR largest [i, j, flow]."""
-    dep, arr = np.nan_to_num(dep), np.nan_to_num(arr)
-    g = arr[None, :] * np.exp(-tmin / S.LINK_TAU_MIN)
-    g[(tmin > S.LINK_MAX_MIN) | (tmin <= 0)] = 0
-    tot = g.sum(1, keepdims=True)
-    flow = np.where(tot > 0, dep[:, None] * g / np.where(tot > 0, tot, 1), 0)
-    k = min(S.LINKS_PER_HOUR, int((flow > 0).sum()))
-    if k == 0:
-        return []
-    idx = np.argpartition(flow.ravel(), -k)[-k:]
-    i, j = np.unravel_index(idx, flow.shape)
-    out = sorted(zip(i.tolist(), j.tolist(), flow[i, j].round(2).tolist()), key=lambda r: -r[2])
-    return [list(r) for r in out]
-
-
 def col(x, nd):
     return [None if pd.isna(v) else round(float(v), nd) for v in x]
 
@@ -96,19 +71,18 @@ def main():
 
     h = hourly(prof)
     ids = st.station_id.tolist()
-    tmin = travel_minutes(st)
 
     meta = dict(
         manifest=manifest,
         thresholds=dict(empty=S.EMPTY_OCC, full=S.FULL_OCC, trend=S.TREND_DELTA,
                         min_days_solid=S.MIN_DAYS_SOLID, now_max_age_min=S.NOW_MAX_AGE_MIN),
-        links=dict(detour=S.DETOUR, bike_kmh=S.BIKE_KMH, max_min=S.LINK_MAX_MIN,
-                   tau_min=S.LINK_TAU_MIN, per_hour=S.LINKS_PER_HOUR),
         stations=dict(id=ids, name=st.name.tolist(), lat=st.lat.round(6).tolist(),
                       lon=st.lon.round(6).tolist(), cap=st.capacity.astype(int).tolist()),
         coverage=dict(date=cov.date.tolist(), hour=cov.hour.tolist(),
                       snapshots=cov.snapshots.tolist(), status_rows=cov.status_rows.tolist(),
                       period=cov.period.tolist()),
+        holidays={str(d): n for y in sorted({int(x[:4]) for x in cov.date})
+                  for d, n in holidays(y).items()},
     )
     with open(os.path.join(WEB_DATA, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
@@ -123,8 +97,7 @@ def main():
             hours.append(dict(
                 b=col(x.b, 1), d=col(x.d, 1), o=col(x.o, 3), a=col(x.a, 2), p=col(x.p, 2),
                 e=col(x.e, 3), f=col(x.f, 3), te=col(x.te, 3), tf=col(x.tf, 3),
-                n=[None if pd.isna(v) else int(v) for v in x.n],
-                links=links(x.p.values, x.a.values, tmin)))
+                n=[None if pd.isna(v) else int(v) for v in x.n]))
         out = dict(weekday=wd, days=manifest["days_per_weekday"].get(wd, 0), hours=hours)
         path = os.path.join(WEB_DATA, f"wd_{wd}.json")
         with open(path, "w", encoding="utf-8") as f:

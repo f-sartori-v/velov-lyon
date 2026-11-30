@@ -106,7 +106,7 @@ One row per local clock hour, from the first snapshot to the end of the build wi
 | snapshots | int | snapshots | Snapshots received in that hour. | `60` |
 | status_rows | int | rows | `status` rows written in that hour (activity indicator). | `5112` |
 | coverage | float 0–1 | share | `snapshots / 60`, capped at 1. The feed publishes one snapshot per 60 s. | `1.0` |
-| period | text | – | `pilot` (October 2026 test runs) or `continuous`. | `continuous` |
+| period | text | – | `pilot` (October 2026 short test runs) or `continuous` (from 5 Nov 2026 20:49). Both are used in the profiles. | `continuous` |
 
 ### `profile_5min.parquet`
 The typical day of each `main` station. There is one row per weekday, 5-minute slot and station, and only cells with data are present. The profile is built from the cleaned grid (`velov_clean`). Days used and excluded are listed in `manifest.json`. Public holidays falling Monday to Friday are excluded.
@@ -141,6 +141,5 @@ Build metadata:
 ## Measurement limits
 
 - **Net change only.** The feed gives the bike count per station once a minute. A rental and a return at the same station within one minute cancel out. Arrivals and departures are therefore lower bounds on the real number of trips.
-- **No origin–destination.** The feed carries no trip or user information. Station-to-station links in the maps are estimates.
 - **Operator moves.** Changes of 10 or more bikes in one minute, or 4 or more at night (00:00–05:59), are classed as rebalancing or maintenance. They are excluded from arrivals and departures.
 - **Feed defects.** Defects are corrected when the data is read, never in the database. Examples are a nightly dropout around 03:15 and transient falls of the station total. Details are in `src/velov_clean.py`.

@@ -55,7 +55,7 @@ On one Windows laptop, as a foreground Python process, writing to a local SQLite
 - **Missing:** 19 Oct → 5 Nov and 14 → 26 Nov (collector not running).
 - **Shorter gaps:** up to 2.3 h, for example 11 Nov 06:21–08:41.
 
-`data/derived/manifest.json` lists the days used in the profiles.
+The profiles use every hour with snapshots, the October test runs included. `data/derived/manifest.json` lists the days used.
 
 ## Stations: new, removed, out of service
 

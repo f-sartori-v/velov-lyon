@@ -80,7 +80,7 @@ def build_coverage(conn, t_end):
     cov["date"] = cov.hour_start_local.dt.strftime("%Y-%m-%d")
     cov["weekday"] = cov.hour_start_local.dt.day_of_week.map(dict(enumerate(WEEKDAYS)))
     cov["hour"] = cov.hour_start_local.dt.hour
-    cov["period"] = np.where(cov.hour_start_local < pd.Timestamp(S.PROFILE_START, tz=vc.TZ),
+    cov["period"] = np.where(cov.hour_start_local < pd.Timestamp(S.CONTINUOUS_START, tz=vc.TZ).floor("h"),
                              "pilot", "continuous")
     cov["hour_start_local"] = cov.hour_start_local.dt.strftime("%Y-%m-%dT%H:%M%z")
     return cov[["hour_start_local", "date", "weekday", "hour", "snapshots", "status_rows",
@@ -88,63 +88,82 @@ def build_coverage(conn, t_end):
 
 
 def plot_coverage(cov, path, total_rows):
+    """One row per collection day, one cell per hour; runs of days without any snapshot are
+    collapsed into a single row. Weekend and public-holiday dates are labelled in colour.
+    Same layout as the coverage grid of the map page."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.colors import ListedColormap, BoundaryNorm
+    from matplotlib.colors import LinearSegmentedColormap
+    from matplotlib.patches import FancyBboxPatch
 
     c = cov.copy()
-    d = pd.to_datetime(c["date"])
-    c["week"] = (d - pd.to_timedelta(d.dt.day_of_week, unit="D")).dt.strftime("%Y-%m-%d")
-    c["wd"] = d.dt.day_of_week
-    weeks = sorted(c.week.unique())
-    active = [w for w in weeks if c.loc[c.week == w, "snapshots"].sum() > 0]
+    days = pd.date_range(c.date.min(), c.date.max(), freq="D")
+    grid = c.pivot_table(index="date", columns="hour", values="coverage", aggfunc="max")
+    have = c.groupby("date").snapshots.sum()
+    rows = []          # (label, date or None, n_collapsed)
+    i = 0
+    while i < len(days):
+        d = days[i].strftime("%Y-%m-%d")
+        if have.get(d, 0) > 0:
+            rows.append((d, d, 0))
+            i += 1
+            continue
+        j = i
+        while j < len(days) and have.get(days[j].strftime("%Y-%m-%d"), 0) == 0:
+            j += 1
+        rows.append((f"{days[i]:%d %b} – {days[j - 1]:%d %b}" if j - i > 1 else f"{days[i]:%d %b}",
+                     None, j - i))
+        i = j
 
-    # levels: 0 none, (0, 0.5) low, [0.5, 0.9) partial, [0.9, 1] full
-    cmap = ListedColormap(["#ffffff", "#f4a259", "#9cc5e3", "#1f5f8b"])
-    norm = BoundaryNorm([-0.5, 0.5, 1.5, 2.5, 3.5], cmap.N)
-
-    def level(x):
-        return np.select([x <= 0, x < 0.5, x < 0.9], [0, 1, 2], 3)
-
-    fig, axes = plt.subplots(1, len(active), figsize=(1.25 * len(active) + 1.2, 4.2),
-                             sharey=True, squeeze=False)
-    axes = axes[0]
-    for k, (ax, w) in enumerate(zip(axes, active)):
-        grid = np.full((24, 7), np.nan)
-        cw = c[c.week == w]
-        grid[cw.hour.values, cw.wd.values] = level(cw.coverage.values)
-        ax.imshow(np.nan_to_num(grid, nan=-1), cmap=ListedColormap(["#e9e9e9"] + list(cmap.colors)),
-                  norm=BoundaryNorm([-1.5, -0.5, 0.5, 1.5, 2.5, 3.5], 5), aspect="auto",
-                  interpolation="nearest")
-        ax.set_xticks(range(7), [x[0] for x in WEEKDAYS], fontsize=7)
-        ax.set_yticks([0, 6, 12, 18, 23], ["00", "06", "12", "18", "23"], fontsize=7)
-        pilot = (cw.loc[cw.snapshots > 0, "period"] == "pilot").all()
-        ax.set_title(f"week of\n{pd.Timestamp(w):%d %b}" + ("\n(pilot)" if pilot else ""),
-                     fontsize=8)
-        ax.tick_params(length=0)
-        for s in ax.spines.values():
-            s.set_visible(False)
-        # mark collapsed weeks between this panel and the next
-        if k + 1 < len(active):
-            skipped = weeks.index(active[k + 1]) - weeks.index(w) - 1
-            if skipped:
-                ax.annotate(f"{skipped} wk\nno data", xy=(1.0, 0.5), xycoords="axes fraction",
-                            xytext=(6, 0), textcoords="offset points", fontsize=6.5,
-                            color="#b03a2e", ha="left", va="center", rotation=90)
-    axes[0].set_ylabel("hour (Europe/Paris)", fontsize=8)
-    from matplotlib.patches import Patch
-    handles = [Patch(color="#ffffff", ec="#999", label="no data"),
-               Patch(color="#f4a259", label="< 50 % of the hour"),
-               Patch(color="#9cc5e3", label="50-90 %"),
-               Patch(color="#1f5f8b", label="≥ 90 %"),
-               Patch(color="#e9e9e9", label="outside collection span")]
-    fig.legend(handles=handles, loc="lower center", ncol=5, fontsize=7, frameon=False)
+    cmap = LinearSegmentedColormap.from_list("cov", ["#e6ebf1", "#b7d3f6", "#5598e7", "#1c5cab"])
+    hol = {d for y in {x.year for x in days} for d in holidays(y)}
+    cw, ch, gap = 1.0, 1.0, 0.14
+    fig_h = 1.2 + 0.2 * len(rows)
+    fig, ax = plt.subplots(figsize=(9.2, fig_h))
+    for r, (label, d, n) in enumerate(rows):
+        y = -r
+        if d is None:
+            ax.add_patch(FancyBboxPatch((0 + gap / 2, y + gap / 2), 24 - gap, ch - gap,
+                                        boxstyle="round,pad=0,rounding_size=0.25",
+                                        fc="#f4f6f8", ec="#d9dee3", lw=0.6))
+            ax.text(12, y + 0.5, f"no collection ({n} day{'s' if n > 1 else ''})", ha="center",
+                    va="center", fontsize=7, color="#6b7480")
+            ax.text(-0.4, y + 0.5, label, ha="right", va="center", fontsize=7, color="#6b7480")
+            continue
+        dd = pd.Timestamp(d).date()
+        colr = "#c2410c" if dd in hol else "#2563c9" if dd.weekday() >= 5 else "#11161b"
+        ax.text(-0.4, y + 0.5, f"{pd.Timestamp(d):%a %d %b}", ha="right", va="center",
+                fontsize=7, color=colr, fontweight="bold" if colr != "#11161b" else "normal")
+        for h in range(24):
+            v = grid.loc[d, h] if (d in grid.index and h in grid.columns) else np.nan
+            fc = "#ffffff" if np.isnan(v) else cmap(v)
+            ec = "#d9dee3" if np.isnan(v) or v == 0 else "none"
+            ax.add_patch(FancyBboxPatch((h + gap / 2, y + gap / 2), cw - gap, ch - gap,
+                                        boxstyle="round,pad=0,rounding_size=0.22",
+                                        fc=fc if not (v == 0) else "#ffffff", ec=ec, lw=0.5))
+    for h in range(0, 24, 3):
+        ax.text(h + 0.5, 1.25, f"{h:02d}", ha="center", va="bottom", fontsize=7, color="#4b545d")
+    ax.set_xlim(-5.2, 24.2)
+    ax.set_ylim(-len(rows) + 1 - 0.2, 2.6)
+    ax.axis("off")
     n_snap = int(cov.snapshots.sum())
-    fig.suptitle(f"Vélo'v GBFS collection coverage: share of each hour with a snapshot "
-                 f"({n_snap:,} snapshots, {total_rows:,} station rows)", fontsize=9)
-    fig.tight_layout(rect=(0, 0.07, 1, 0.95))
-    fig.savefig(path, dpi=160)
+    ax.text(-5.2, 2.35, "Vélo'v GBFS collection: minutes with a snapshot, per hour (Europe/Paris)",
+            fontsize=9, fontweight="bold", color="#11161b", va="center")
+    # legend: gradient + date colours + totals
+    ly = 0.42 / fig_h
+    lg = fig.add_axes([0.08, ly, 0.18, 0.08 / fig_h])
+    lg.imshow(np.linspace(0, 1, 100)[None, :], aspect="auto", cmap=cmap)
+    lg.set_xticks([0, 99], ["0 %", "100 % of minutes"], fontsize=7)
+    lg.set_yticks([])
+    for s_ in lg.spines.values():
+        s_.set_visible(False)
+    fig.text(0.34, ly + 0.04 / fig_h, "Sat / Sun", color="#2563c9", fontsize=7, fontweight="bold", va="center")
+    fig.text(0.42, ly + 0.04 / fig_h, "public holiday", color="#c2410c", fontsize=7, fontweight="bold", va="center")
+    fig.text(0.98, ly + 0.04 / fig_h, f"{n_snap:,} snapshots · {total_rows:,} station records (changes only)",
+             fontsize=7, color="#4b545d", ha="right", va="center")
+    fig.subplots_adjust(left=0.01, right=0.99, top=0.98, bottom=0.62 / fig_h)
+    fig.savefig(path, dpi=170)
     plt.close(fig)
 
 

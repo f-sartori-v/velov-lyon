@@ -1,12 +1,17 @@
 # Vélo'v Lyon: station-level flows and stress
 
-A station's bike count hides what matters for mobility: how many bikes leave and arrive, when, and where. This project records the state of every Vélo'v station in Lyon once a minute from the open GBFS feed. From those records it derives arrivals and departures per station and the share of time a station is empty or full, the points where the system fails its users. The working question is how this stress spreads: when a station empties at a high-demand hour, do its neighbours follow in the next hours? Does the same happen when a station fills up?
+GBFS (General Bikeshare Feed Specification) is the open format in which bike-sharing operators publish the state of their systems: a set of JSON files, rewritten at a fixed interval, one entry per station. Lyon's Vélo'v feed is rewritten every minute.
 
-Only open data is used, and only at station level. No personal data is collected (see [Data protection](#data-protection-gdpr)).
+This project reads that feed every minute and keeps, station by station, the number of bikes available, the number of free docks, the station capacity and whether the station is open. It uses this record for two things:
+
+- **Flows:** the change in a station's bike count from one minute to the next. A rise counts as arrivals, a fall as departures.
+- **Stress:** how often, and at what weekday and hour, a station is empty (no bike to take) or full (no free dock to return one).
+
+Only open data is used, at station level. No personal data is collected (see [Data protection](#data-protection-gdpr)).
 
 ![Collection coverage](docs/figures/coverage.png)
 
-*Share of each hour with a snapshot, by week (Europe/Paris). Weeks without collection are collapsed. Source: `data/derived/coverage_hourly.csv`.*
+*Minutes with a snapshot in each hour, one row per day (Europe/Paris). Days without collection are collapsed. Source: `data/derived/coverage_hourly.csv`.*
 
 ## What is measured
 
@@ -16,7 +21,7 @@ Only open data is used, and only at station level. No personal data is collected
 | Unit | Station × feed snapshot (one snapshot per 60 s) |
 | Fields | Bikes available (mechanical / electric), free docks, disabled bikes and docks, open / closed flags, station-reported time; station name, position (WGS84), capacity |
 | Stations | 467 in the feed, 460 in the network analysis (event stations, workshop and stations outside Lyon excluded) |
-| Collected | Pilot 15–19 Oct 2026; continuous from 5 Nov 2026 (gaps 14–26 Nov and shorter ones, see figure) |
+| Collected | 15–19 Oct 2026 (short test runs); continuous from 5 Nov 2026 (gaps 20 Oct–4 Nov, 15–25 Nov and shorter ones, see figure) |
 | Volume (30 Nov 2026) | 20 700 snapshots, 1.5 M station rows (changes only), about 110 MB |
 
 **Derived measures.**
@@ -28,7 +33,6 @@ Only open data is used, and only at station level. No personal data is collected
 
 **Limits.**
 - The feed gives the net change per minute. A rental and a return within the same minute cancel out, so flows are lower bounds.
-- There is no origin–destination information.
 - Minutes the collector missed cannot be recovered.
 
 ## How the collection works
@@ -52,7 +56,7 @@ Full rules: [docs/collection_protocol.md](docs/collection_protocol.md). Every fi
 | `profile_5min.parquet` | Typical day per station: weekday × 5-minute slot (12 per hour), mean bikes, docks, occupancy, arrivals, departures, share of time empty / full, and the number of days behind each value. Weekday public holidays excluded. |
 | `manifest.json` | Window, days used and excluded, thresholds, source and date of the last snapshot |
 
-The raw database is not versioned (size, continuous writes). It is available on request. With 13 collected days so far, each weekday rests on 0 to 3 days, and Wednesday has none yet. `n_days` gives that count for every value.
+The raw database is not versioned (size, continuous writes). It is available on request. The means use every hour with snapshots since 15 Oct 2026, so 18 days so far: each weekday rests on 1 to 4 days, and Wednesday has none yet (11 Nov was a public holiday). `n_days` gives that count for every value.
 
 ## Run it locally
 
@@ -88,8 +92,28 @@ p[(p.weekday == "Fri") & (p.time_local == "08:00")].nlargest(10, "share_empty")
 | | |
 |---|---|
 | Implemented | Continuous collection; run log and gap detection; read-time cleaning with tests; derived station list, hourly coverage and 5-minute weekday profiles |
-| In progress | Interactive maps (typical day and hour with collection coverage; recurrent stress, including stations filling or emptying; current state) |
-| Planned | Short-term stress forecast (1–3 h) with a logged verification loop; origin–destination estimation, kept aggregated |
+| Implemented | Map page (`web/`): typical day and hour with collection coverage; recurrent stress (empty / full, emptying / filling, stress zones); current state from the database or the live feed |
+| Planned | Short-term stress forecast (1–3 h) with a logged verification loop |
+
+## Maps
+
+`web/` is a static page with tabs: no server code and no build step. It reads pre-computed JSON (`web/data/`, built by `src/build_web.py` from `data/derived/`), so the browser only displays.
+
+| Tab | Shows | Data |
+|---|---|---|
+| 1 · Typical day | Coverage grid above the map: one row per day, one cell per hour, weekends and public holidays marked. Click a cell to show that weekday and hour. Per station: mean bikes, free docks and occupancy (red: lack of bikes, light blue: working, purple: lack of docks), arrivals and departures per hour. | `wd_<Day>.json`, `meta.json` |
+| 2 · Recurrent stress | Share of open time empty (red scale) or full (purple scale); each station shows the stronger of the two. Dashed ring: emptying or filling, when the share rises by at least 20 points in the next hour. Lack-of-bikes and lack-of-docks zones (stations within 400 m in stress at least 40 % of the time on average), each switchable, both on by default. Values resting on fewer than 2 days are faded. | same |
+| 3 · Now | Bikes, free docks and stress class per station, with the snapshot time and the source always shown. Source: `web/data/now.json` (local database, `src/export_now.py`) when it is less than 10 min old, else the live `station_status` feed read directly by the browser (the feed sends CORS headers). | live |
+| 4 · Next hours | Planned: 1–3 h stress forecast with a verification loop. | – |
+
+```bash
+python src/build_derived.py      # data/derived/
+python src/build_web.py          # web/data/*.json
+python src/export_now.py         # optional, local: web/data/now.json (add --every 60 to keep it fresh)
+python -m http.server 8000 --directory web    # then open http://localhost:8000
+```
+
+Deployment: copy `web/` (about 3 MB) to any static host. On fsartori.com it is served as Cloudflare Workers static assets. Basemap: OpenStreetMap standard tiles, drawn in grey (© OpenStreetMap contributors, under the OSM tile usage policy).
 
 ## Repository layout
 
@@ -98,10 +122,13 @@ src/collector.py       collection (standard library only)
 src/velov_db.py        feed URLs, schema, additive migrations
 src/velov_clean.py     cleaning rules applied when reading
 src/build_derived.py   derived datasets and coverage figure
+src/build_web.py       JSON for the map page
+src/export_now.py      local snapshot for map 3
 src/settings.py        thresholds and profile window
 src/calendar_fr.py     French public holidays
 tests/                 offline tests
 data/derived/          published derived data
+web/                   map page (index.html, app.js, style.css, data/)
 docs/                  data dictionary, collection protocol, licensing
 ```
 

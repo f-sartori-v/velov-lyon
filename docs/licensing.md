@@ -33,6 +33,10 @@ Consequences for this project:
 
 The date of the last snapshot is in `data/derived/manifest.json` (`data_last_snapshot`).
 
+## Basemap
+
+The map page uses OpenStreetMap standard tiles (`tile.openstreetmap.org`), with the attribution "© OpenStreetMap contributors" (ODbL), under the OSM Foundation tile usage policy: <https://operations.osmfoundation.org/policies/tiles/>. That policy fits a low-traffic page. For heavy traffic, switch `L.tileLayer` in `web/app.js` to a provider with its own terms. CARTO basemaps now require an API key.
+
 ## Code
 
 The code (`src/`, `tests/`) is under the **MIT licence**, `Copyright (c) 2026 Fabio Sartori`. See `LICENSE`. MIT is short, widely understood and allows reuse with attribution. The copyright notice keeps authorship.
@@ -41,5 +45,5 @@ The code (`src/`, `tests/`) is under the **MIT licence**, `Copyright (c) 2026 Fa
 
 - **Station level only.** The feed contains counts of bikes and docks per station, station status flags and station metadata. It contains no user identifiers, no trips, no bike identifiers and no locations of people. The project stores only those fields.
 - **No personal data is collected, inferred or joined.** Departures and arrivals are net changes per station and minute. They cannot be linked to a person.
-- **Future trip inference stays aggregated.** Any origin–destination estimate (planned, not implemented) will be produced only as flows between stations or zones aggregated over time windows. It will never be presented as individual trips. Joining any source that contains personal data (user accounts, phone traces, individual trip records) would need its own GDPR assessment (legal basis, impact assessment, retention) before any work starts.
+- **Future trip inference stays aggregated.** If trips are ever inferred from station changes (not planned in this version), they will be produced only as counts between stations or zones aggregated over time windows. It will never be presented as individual trips. Joining any source that contains personal data (user accounts, phone traces, individual trip records) would need its own GDPR assessment (legal basis, impact assessment, retention) before any work starts.
 - **Server logs.** The collector makes outgoing requests only. It identifies itself to the publisher with a contact string in the User-Agent, which is the only information it sends.
